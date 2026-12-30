@@ -66,13 +66,15 @@ python scripts/validate_repository.py
 専用branchからPRを作成し、対象headのCI成功を確認する。承認範囲内でマージする。
 CIの `validate` はUbuntu/Windows両方の成功を必要とする既存名を維持し、
 自動テスト・記事形式・queue整合を検証する。旧監査の履歴・出所・時系列・
-source-first gateは通常CIにもNotion同期にも含めない。
+source-first gateは通常CIにもサイト公開にも含めない。
 旧仕様の互換性テストは残すが、現存する全監査を新しい公開条件として再検証しない。
 
-`checked` / `final` かつ `checked: true` の記事だけをNotionへ同期する。
-mainへの反映とNotion同期は別々に確認する。同じ記事の連続改訂では先の同期完了を
-確認し、古い版が後から上書きされないようにする。同期失敗時は対象記事の最新mainを
-workflow_dispatchで再同期し、本文点検をやり直したことにしない。
+`checked` / `final` かつ `checked: true` の記事だけがサイトへの反映対象となる。
+Kyapya/KyapyaTango の「Sync dictionary from GitHub」がこのリポジトリの
+main と検証結果を取得し、サイトを生成する。Notionへの転記や認証は不要。
+mainへの反映、サイト側の取り込み、GitHub Pagesの公開成功は別々に確認する。
+定期実行は6時間ごと。反映待ちの場合は対象のコミットと実行状況を確認し、
+失敗時は該当するジョブのログを調べる。
 
 ## 旧工程からの切り替え
 

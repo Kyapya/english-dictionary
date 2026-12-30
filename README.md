@@ -28,8 +28,8 @@ python scripts/simple_workflow.py --review-entry entries/a/alpha.md
 点検依頼の生成やCI成功は、本文の独立点検が済んだ証拠ではない。
 
 CIは自動テスト、記事形式、queue整合を確認する。レビューのhash・実行ID・
-監査台帳は要求しない。Notionは従来どおり `checked` / `final` かつ `checked: true`
-の記事だけを同期する。
+監査台帳は要求しない。KyapyaTango はこのリポジトリの main から直接、
+`checked` / `final` かつ `checked: true` の記事を取り込む。Notionへの書き込みは行わない。
 
 旧runの再現が必要な場合だけ [旧工程の入口](docs/legacy_workflows.md) を使う。
 従来の詳細は [legacy workflow](docs/legacy_workflow_integrity.md) に保存されている。

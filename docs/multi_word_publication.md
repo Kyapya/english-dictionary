@@ -8,11 +8,9 @@
 PR単位で最新headのCI成功を確認してから、承認範囲内で順にマージする。
 旧監査のrun、raw、失敗記録は公開のために書き換えない。
 
-Notion同期のconcurrencyと `cancel-in-progress: false` は維持する。
-大量のPRを一斉マージせず、同期結果を確認しながら統合する。
-同じ記事の連続改訂では先の同期完了を確認してから後続版を公開する。
-同期失敗時は既存のworkflow_dispatchで対象記事の最新mainを指定して再実行する。
-記事の点検完了、PRのマージ、Notion同期成功は別の事実として報告する。
+KyapyaTangoは検証済みのmainから複数語をまとめて取り込める。
+連続改訂では最新の対象記事がサイトに反映されたことを確認する。
+記事の点検完了、PRのマージ、GitHub Pagesの公開成功は別の事実として報告する。
 
 旧queue/jobの版固定や公開用台帳は `docs/legacy_multi_word_publication.md` に保存し、
 新しい通常作業には適用しない。

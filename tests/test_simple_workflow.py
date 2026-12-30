@@ -210,24 +210,28 @@ class LightweightContractTests(unittest.TestCase):
         blob = hashlib.sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
         self.assertEqual(blob, "8216823f0ab4332739b7876826488d5dcfb4762b")
 
-    def test_normal_ci_and_notion_have_same_mechanical_contract(self):
-        for name in ("validate.yml", "sync-notion.yml"):
-            workflow = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
-            for removed in ("checker_subagent_gate.py", "content_audit.py", "entry_workflow_guard.py",
-                            "semantic_resolution_gate.py", "source_first_audit_gate.py", "merge_preflight.py",
-                            "targeted_correction.py"):
-                self.assertNotIn(removed, workflow)
-            for retained in ("scripts/validate_entry.py", "scripts/validate_repository.py"):
-                self.assertIn(retained, workflow)
-        validate = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
-        self.assertIn("python -m unittest discover -s tests -v", validate)
-        self.assertIn("os: [ubuntu-latest, windows-latest]", validate)
-        self.assertIn('test "$RESULT" = "success"', validate)
-        notion = (ROOT / ".github/workflows/sync-notion.yml").read_text(encoding="utf-8")
-        self.assertIn("scripts/import_to_notion.py", notion)
-        self.assertNotIn("--include-unchecked", notion)
+    def test_normal_ci_keeps_mechanical_contract(self):
+        workflow = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
+        for removed in ("checker_subagent_gate.py", "content_audit.py", "entry_workflow_guard.py",
+                        "semantic_resolution_gate.py", "source_first_audit_gate.py", "merge_preflight.py",
+                        "targeted_correction.py"):
+            self.assertNotIn(removed, workflow)
+        for retained in ("scripts/validate_entry.py", "scripts/validate_repository.py"):
+            self.assertIn(retained, workflow)
+        self.assertIn("python -m unittest discover -s tests -v", workflow)
+        self.assertIn("os: [ubuntu-latest, windows-latest]", workflow)
+        self.assertIn('test "$RESULT" = "success"', workflow)
 
-    def test_notion_still_requires_both_reviewed_status_and_checked_true(self):
+    def test_no_notion_publication_workflow(self):
+        directory = ROOT / ".github/workflows"
+        self.assertFalse((directory / "sync-notion.yml").exists())
+        for path in directory.glob("*.y*ml"):
+            with self.subTest(workflow=path.name):
+                content = path.read_text(encoding="utf-8")
+                for marker in ("NOTION_TOKEN", "NOTION_DATA_SOURCE_ID", "api.notion.com", "import_to_notion"):
+                    self.assertNotIn(marker, content)
+
+    def test_offline_preview_requires_both_reviewed_status_and_checked_true(self):
         rows = [{"headword": status + checked, "file": "entries/a/a.md", "status": status, "checked": checked}
                 for status in ("draft", "review_ready", "needs_review", "checked", "final")
                 for checked in ("true", "false")]

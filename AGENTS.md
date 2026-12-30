@@ -28,7 +28,7 @@
    固定回数の往復や、指摘件数のノルマは設けない。
 6. 独立点検と必要な修正が済んだ記事だけを `checked` / `true` にする。
    front matterと `queue/words.csv` を揃え、形式・repository検証を実行する。
-   PRのCI成功と権限・承認範囲を確認してマージし、記事変更時はNotion同期も確認する。
+   PRのCI成功と権限・承認範囲を確認してマージし、記事変更時はKyapyaTangoのGitHub Pages公開も確認する。
    通常Git pushの資格情報がない環境では認証済みコネクタを使う。
 
 ## 通常作業に追加しないもの

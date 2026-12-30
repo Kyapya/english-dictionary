@@ -1,15 +1,12 @@
+"""Offline preview for legacy block-format tests. No network access or publishing."""
+
 from __future__ import annotations
 
 import argparse
 import csv
 import json
-import os
 import re
 import sys
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -18,14 +15,7 @@ from validate_entry import validate_file
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_INDEX_PATH = REPO_ROOT / "exports" / "dictionary_index.csv"
-DEFAULT_DATA_SOURCE_ID = "37783e96-dad5-4fd2-82c0-37c0147b625b"
-DEFAULT_NOTION_VERSION = "2026-03-11"
-DEFAULT_TOKEN_ENV = "NOTION_TOKEN"
-API_BASE = "https://api.notion.com/v1"
-MAX_BLOCKS_PER_APPEND = 100
 MAX_TEXT_CHARS = 1900
-MAX_RATE_LIMIT_RETRIES = 5
-MAX_RATE_LIMIT_BACKOFF_SECONDS = 30
 INCLUDED_STATUSES = {"checked", "final"}
 SUBHEADING_LABELS = (
     "【日本語訳・定義】",
@@ -46,13 +36,9 @@ GROUPED_ENTRY_SCHEMAS = {
 INLINE_MARKUP_PATTERN = re.compile(r"(<br>|\n|`[^`\n]+`|\*[^*\n]+\*)")
 
 
-class NotionApiError(RuntimeError):
-    pass
-
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Import checked english-dictionary entries into a Notion data source."
+        description="Preview legacy blocks locally. Publishing has been removed."
     )
     parser.add_argument(
         "--index",
@@ -63,60 +49,7 @@ def parse_args() -> argparse.Namespace:
         "--entry",
         action="append",
         default=None,
-        help="Import this Markdown entry directly. Can be passed multiple times.",
-    )
-    parser.add_argument(
-        "--parent-id",
-        default=os.getenv("NOTION_DATA_SOURCE_ID", DEFAULT_DATA_SOURCE_ID),
-        help="Notion data source or database ID.",
-    )
-    parser.add_argument(
-        "--parent-type",
-        choices=("data_source", "database"),
-        default="data_source",
-    )
-    parser.add_argument("--token-env", default=DEFAULT_TOKEN_ENV)
-    parser.add_argument(
-        "--notion-version",
-        default=os.getenv("NOTION_VERSION", DEFAULT_NOTION_VERSION),
-    )
-    parser.add_argument("--title-property", default="ALL")
-    parser.add_argument("--status-property", default="Status")
-    parser.add_argument(
-        "--status-value",
-        default="進行中",
-        help="Status applied before any Notion body mutation begins.",
-    )
-    parser.add_argument(
-        "--complete-status-value",
-        default="完了",
-        help="Status applied only after the complete body is verified.",
-    )
-    parser.add_argument("--tag-property", default="タグ")
-    parser.add_argument("--tag-value", default="英単語")
-    parser.add_argument(
-        "--note-property",
-        default="",
-        help="Optional rich_text property name. Empty by default.",
-    )
-    parser.add_argument("--note-value", default="")
-    parser.add_argument(
-        "--existing-policy",
-        choices=("create", "update", "skip", "error"),
-        default="create",
-        help=(
-            "How to handle a page with the same ALL/title value. "
-            "The default always creates a new page and preserves all earlier pages."
-        ),
-    )
-    parser.add_argument(
-        "--skip-existing",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help=(
-            "Deprecated compatibility flag. --skip-existing selects the skip policy; "
-            "--no-skip-existing selects the update policy."
-        ),
+        help="Preview this Markdown entry directly. Can be passed multiple times.",
     )
     parser.add_argument(
         "--include-unchecked",
@@ -125,8 +58,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--headword", action="append", default=None)
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--sleep", type=float, default=0.35)
+    parser.add_argument("--dry-run", action="store_true", required=True)
     return parser.parse_args()
 
 
@@ -218,7 +150,7 @@ def read_entry_body(row: dict[str, str]) -> str:
     validation_errors = validate_file(path)
     if validation_errors:
         details = "; ".join(validation_errors)
-        raise ValueError(f"Entry failed validation before Notion import: {path}: {details}")
+        raise ValueError(f"Entry failed validation before local preview: {path}: {details}")
     _, body = _split_front_matter(path.read_text(encoding="utf-8"))
     return body
 
@@ -374,320 +306,8 @@ def markdown_to_blocks(markdown: str) -> list[dict[str, Any]]:
     return blocks
 
 
-def _rate_limit_retry_delay(
-    error: urllib.error.HTTPError, body: str, retry: int
-) -> int | None:
-    # Access restrictions are not transient rate limits and must not be retried.
-    try:
-        details = json.loads(body)
-    except json.JSONDecodeError:
-        details = None
-    if isinstance(details, dict):
-        additional_data = details.get("additional_data")
-        if (
-            isinstance(additional_data, dict)
-            and additional_data.get("rate_limit_reason") == "public_api_request_blocked"
-        ):
-            return None
-
-    retry_after = error.headers.get("Retry-After") if error.headers else None
-    # Notion documents Retry-After as an integer number of seconds. Preserve
-    # the server's minimum wait, including workspace limits over one minute.
-    if retry_after is not None and re.fullmatch(r"[0-9]+", retry_after.strip()):
-        try:
-            return int(retry_after)
-        except ValueError:
-            pass
-    return min(2 ** retry, MAX_RATE_LIMIT_BACKOFF_SECONDS)
-
-
-def notion_request(
-    method: str,
-    path: str,
-    token: str,
-    notion_version: str,
-    payload: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    data = None
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Notion-Version": notion_version,
-        "Content-Type": "application/json",
-    }
-    if payload is not None:
-        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(
-        f"{API_BASE}{path}", data=data, headers=headers, method=method
-    )
-    retries = 0
-    while True:
-        try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                return json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as error:
-            body = error.read().decode("utf-8", errors="replace")
-            error.close()
-            # Only an explicit rate-limit rejection is safe to repeat for all
-            # methods. A timeout or 5xx may have already created/appended data.
-            if error.code == 429 and retries < MAX_RATE_LIMIT_RETRIES:
-                delay = _rate_limit_retry_delay(error, body, retries)
-                if delay is not None:
-                    time.sleep(delay)
-                    retries += 1
-                    continue
-            raise NotionApiError(
-                f"{method} {path} failed: HTTP {error.code}: {body}"
-            ) from error
-        except urllib.error.URLError as error:
-            raise NotionApiError(f"{method} {path} failed: {error}") from error
-
-
-def query_path(parent_type: str, parent_id: str) -> str:
-    if parent_type == "data_source":
-        return f"/data_sources/{parent_id}/query"
-    return f"/databases/{parent_id}/query"
-
-
-def find_pages(
-    token: str,
-    notion_version: str,
-    parent_type: str,
-    parent_id: str,
-    title_property: str,
-    headword: str,
-) -> list[dict[str, Any]]:
-    pages: list[dict[str, Any]] = []
-    cursor: str | None = None
-    while True:
-        payload: dict[str, Any] = {
-            "filter": {"property": title_property, "title": {"equals": headword}},
-            "page_size": 100,
-        }
-        if cursor:
-            payload["start_cursor"] = cursor
-        result = notion_request(
-            "POST", query_path(parent_type, parent_id), token, notion_version, payload
-        )
-        pages.extend(result.get("results", []))
-        if not result.get("has_more"):
-            return pages
-        cursor = result.get("next_cursor")
-        if not cursor:
-            raise NotionApiError("Notion query indicated more pages without a cursor.")
-
-
-def select_latest_edited_page(pages: list[dict[str, Any]]) -> dict[str, Any]:
-    """Select the most recently edited page, with deterministic tie-breaking."""
-    candidates: list[tuple[str, str, str, dict[str, Any]]] = []
-    for page in pages:
-        page_id = page.get("id")
-        last_edited_time = page.get("last_edited_time")
-        if not isinstance(page_id, str) or not page_id:
-            raise NotionApiError("Existing Notion page is missing its id.")
-        if not isinstance(last_edited_time, str) or not last_edited_time:
-            raise NotionApiError(
-                f"Existing Notion page {page_id} is missing last_edited_time."
-            )
-        created_time = page.get("created_time")
-        created_key = created_time if isinstance(created_time, str) else ""
-        candidates.append((last_edited_time, created_key, page_id, page))
-    if not candidates:
-        raise NotionApiError("Cannot select the latest page from an empty result.")
-    return max(candidates, key=lambda candidate: candidate[:3])[3]
-
-
-def page_parent(parent_type: str, parent_id: str) -> dict[str, Any]:
-    if parent_type == "data_source":
-        return {"data_source_id": parent_id}
-    return {"database_id": parent_id}
-
-
-def page_properties(args: argparse.Namespace, headword: str) -> dict[str, Any]:
-    properties: dict[str, Any] = {
-        args.title_property: {"title": rich_text(headword)},
-        args.status_property: {"status": {"name": args.status_value}},
-        args.tag_property: {"multi_select": [{"name": args.tag_value}]},
-    }
-    if args.note_property:
-        properties[args.note_property] = {"rich_text": rich_text(args.note_value)}
-    return properties
-
-
-def create_page(args: argparse.Namespace, token: str, headword: str) -> str:
-    payload = {
-        "parent": page_parent(args.parent_type, args.parent_id),
-        "properties": page_properties(args, headword),
-    }
-    result = notion_request("POST", "/pages", token, args.notion_version, payload)
-    return result["id"]
-
-
-def update_page_status(
-    args: argparse.Namespace,
-    token: str,
-    page_id: str,
-    status_value: str,
-) -> None:
-    notion_request(
-        "PATCH",
-        f"/pages/{page_id}",
-        token,
-        args.notion_version,
-        {
-            "properties": {
-                args.status_property: {"status": {"name": status_value}}
-            }
-        },
-    )
-
-
-def append_blocks(
-    args: argparse.Namespace,
-    token: str,
-    page_id: str,
-    blocks: list[dict[str, Any]],
-) -> None:
-    for start in range(0, len(blocks), MAX_BLOCKS_PER_APPEND):
-        batch = blocks[start : start + MAX_BLOCKS_PER_APPEND]
-        notion_request(
-            "PATCH",
-            f"/blocks/{page_id}/children",
-            token,
-            args.notion_version,
-            {"children": batch},
-        )
-        time.sleep(args.sleep)
-
-
-def list_child_blocks(
-    args: argparse.Namespace,
-    token: str,
-    page_id: str,
-) -> list[dict[str, Any]]:
-    blocks: list[dict[str, Any]] = []
-    cursor: str | None = None
-    while True:
-        params: dict[str, Any] = {"page_size": 100}
-        if cursor:
-            params["start_cursor"] = cursor
-        path = f"/blocks/{page_id}/children?{urllib.parse.urlencode(params)}"
-        result = notion_request("GET", path, token, args.notion_version)
-        blocks.extend(result.get("results", []))
-        if not result.get("has_more"):
-            return blocks
-        cursor = result.get("next_cursor")
-        if not cursor:
-            raise NotionApiError("Notion block listing indicated more pages without a cursor.")
-
-
-def trash_blocks(
-    args: argparse.Namespace,
-    token: str,
-    blocks: list[dict[str, Any]],
-) -> None:
-    for block in blocks:
-        block_id = block.get("id")
-        if not block_id:
-            raise NotionApiError("Existing Notion block is missing its id.")
-        notion_request(
-            "PATCH",
-            f"/blocks/{block_id}",
-            token,
-            args.notion_version,
-            {"in_trash": True},
-        )
-        time.sleep(args.sleep)
-
-
-def verify_child_block_count(
-    args: argparse.Namespace,
-    token: str,
-    page_id: str,
-    expected_count: int,
-) -> None:
-    actual_count = len(list_child_blocks(args, token, page_id))
-    if actual_count != expected_count:
-        raise NotionApiError(
-            f"Notion body verification failed for page {page_id}: "
-            f"expected {expected_count} blocks, found {actual_count}."
-        )
-
-
-def existing_policy(args: argparse.Namespace) -> str:
-    legacy = getattr(args, "skip_existing", None)
-    if legacy is not None:
-        return "skip" if legacy else "update"
-    return getattr(args, "existing_policy", "create")
-
-
-def import_entry(args: argparse.Namespace, token: str, row: dict[str, str]) -> str:
-    headword = row["headword"]
-    body = read_entry_body(row)
-    blocks = markdown_to_blocks(body)
-    if args.dry_run:
-        return f"DRY-RUN {headword}: {len(body)} chars, {len(blocks)} blocks"
-    policy = existing_policy(args)
-    if policy == "create":
-        page_id = create_page(args, token, headword)
-        time.sleep(args.sleep)
-        append_blocks(args, token, page_id, blocks)
-        verify_child_block_count(args, token, page_id, len(blocks))
-        update_page_status(args, token, page_id, args.complete_status_value)
-        return f"CREATE {headword}: {len(blocks)} blocks, page_id={page_id}"
-    pages = find_pages(
-        token,
-        args.notion_version,
-        args.parent_type,
-        args.parent_id,
-        args.title_property,
-        headword,
-    )
-    if pages:
-        if policy == "skip":
-            return f"SKIP {headword}: page already exists"
-        if policy == "error":
-            raise NotionApiError(f"Page already exists for {headword!r}.")
-        selection_details = ""
-        if len(pages) > 1:
-            selected_page = select_latest_edited_page(pages)
-            selection_details = (
-                f", matched_pages={len(pages)}, "
-                f"selected_last_edited_time={selected_page['last_edited_time']}"
-            )
-        else:
-            selected_page = pages[0]
-        page_id = selected_page.get("id")
-        if not page_id:
-            raise NotionApiError("Existing Notion page is missing its id.")
-        update_page_status(args, token, page_id, args.status_value)
-        old_blocks = list_child_blocks(args, token, page_id)
-        # Append first so a failed upload leaves the previous complete body intact.
-        append_blocks(args, token, page_id, blocks)
-        trash_blocks(args, token, old_blocks)
-        verify_child_block_count(args, token, page_id, len(blocks))
-        update_page_status(args, token, page_id, args.complete_status_value)
-        return (
-            f"UPDATE {headword}: replaced {len(old_blocks)} blocks with "
-            f"{len(blocks)} blocks, page_id={page_id}{selection_details}"
-        )
-    page_id = create_page(args, token, headword)
-    time.sleep(args.sleep)
-    append_blocks(args, token, page_id, blocks)
-    verify_child_block_count(args, token, page_id, len(blocks))
-    update_page_status(args, token, page_id, args.complete_status_value)
-    return f"CREATE {headword}: {len(blocks)} blocks, page_id={page_id}"
-
-
 def main() -> int:
     args = parse_args()
-    token = os.getenv(args.token_env, "")
-    if not token and not args.dry_run:
-        print(f"ERROR: set {args.token_env} to your Notion integration token.", file=sys.stderr)
-        return 2
-    if not args.parent_id and not args.dry_run:
-        print("ERROR: set NOTION_DATA_SOURCE_ID or pass --parent-id.", file=sys.stderr)
-        return 2
-
     headwords = set(args.headword) if args.headword else None
     try:
         if args.entry:
@@ -700,22 +320,23 @@ def main() -> int:
     if args.limit is not None:
         rows = rows[: args.limit]
     if not rows:
-        print("No entries matched the import filters.")
+        print("No entries matched the preview filters.")
         return 0
 
-    print(f"Import target: {args.parent_type} {args.parent_id}")
     print(f"Entries selected: {len(rows)}")
     failures = 0
     for row in rows:
         try:
-            print(import_entry(args, token, row))
+            body = read_entry_body(row)
+            blocks = markdown_to_blocks(body)
+            print(f"DRY-RUN {row['headword']}: {len(body)} chars, {len(blocks)} blocks")
         except Exception as error:  # noqa: BLE001 - continue to report every selected entry.
             failures += 1
             print(f"ERROR {row.get('headword', '<unknown>')}: {error}", file=sys.stderr)
     if failures:
         print(f"Completed with {failures} failure(s).", file=sys.stderr)
         return 1
-    print("Import complete.")
+    print("Preview complete.")
     return 0
 
 
