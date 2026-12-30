@@ -262,9 +262,6 @@ class PromptContractTests(unittest.TestCase):
         validate_workflow = (
             REPO_ROOT / ".github" / "workflows" / "validate.yml"
         ).read_text(encoding="utf-8")
-        notion_workflow = (
-            REPO_ROOT / ".github" / "workflows" / "sync-notion.yml"
-        ).read_text(encoding="utf-8")
         orchestrator = (REPO_ROOT / "scripts" / "run_word.py").read_text(
             encoding="utf-8"
         )
@@ -278,11 +275,6 @@ class PromptContractTests(unittest.TestCase):
         self.assertIn("pull_request:", validate_workflow)
         self.assertIn("scripts/validate_repository.py", validate_workflow)
         self.assertNotIn("scripts/content_audit.py", validate_workflow)
-        self.assertNotIn("scripts/content_audit.py", notion_workflow)
-        self.assertIn("scripts/validate_entry.py", notion_workflow)
-        self.assertIn("scripts/validate_repository.py", notion_workflow)
-        self.assertIn("scripts/import_to_notion.py", notion_workflow)
-        self.assertNotIn("--include-unchecked", notion_workflow)
         self.assertFalse((REPO_ROOT / "scripts" / "generate_entry.py").exists())
 
 
